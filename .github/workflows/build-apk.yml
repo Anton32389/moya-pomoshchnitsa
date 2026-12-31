@@ -23,12 +23,13 @@ jobs:
 
           if [ -z "$ARCHIVE" ]; then
             echo "Архив проекта не найден"
+            echo "Файлы в корне репозитория:"
+            ls -la
             exit 1
           fi
 
           mkdir -p source
           unzip -q "$ARCHIVE" -d source
-
           echo "Архив распакован: $ARCHIVE"
 
       - name: Найти Android-проект
@@ -44,7 +45,6 @@ jobs:
           fi
 
           PROJECT_DIR="$(dirname "$SETTINGS")"
-
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "Каталог проекта: $PROJECT_DIR"
 
@@ -60,7 +60,7 @@ jobs:
           find "$PROJECT_DIR" -type f -name '*.kt' | sort
 
           echo "===== ФАЙЛЫ ДИЗАЙНА И НАСТРОЕК ====="
-          grep -RniE 'theme|settings|background|colorScheme|MaterialTheme' \
+          grep -RniE "тема|настройки|фон|цветовая схема|MaterialTheme" \
             "$PROJECT_DIR" \
             --include='*.kt' --include='*.xml' | head -200 || true
 
