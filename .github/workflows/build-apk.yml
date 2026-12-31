@@ -19,18 +19,33 @@ jobs:
       - name: Извлечь архив проекта
         shell: bash
         run: |
-          ARCHIVE="$(find . -maxdepth 1 -type f -name 'my_assistant_android_build_package*.zip' -print -quit)"
+          echo "Ищем архив проекта..."
+
+          ARCHIVE="$(find . -type f -name 'my_assistant_android_build_package*.zip' -not -path './.git/*' -print -quit)"
 
           if [ -z "$ARCHIVE" ]; then
-            echo "Архив проекта не найден"
-            echo "Файлы в корне репозитория:"
-            ls -la
+            echo "Ищем ZIP с другим названием..."
+            ARCHIVE="$(find . -type f -iname '*.zip' -not -path './.git/*' -print -quit)"
+          fi
+
+          if [ -z "$ARCHIVE" ]; then
+            echo "ОШИБКА: ZIP-архив не найден"
+            echo "Файлы репозитория:"
+            find . -maxdepth 4 -type f | head -200
+            exit 1
+          fi
+
+          echo "Найден архив: $ARCHIVE"
+
+          if ! unzip -tq "$ARCHIVE"; then
+            echo "ОШИБКА: ZIP-архив повреждён"
             exit 1
           fi
 
           mkdir -p source
           unzip -q "$ARCHIVE" -d source
-          echo "Архив распакован: $ARCHIVE"
+
+          echo "Архив успешно распакован"
 
       - name: Найти Android-проект
         id: project
@@ -39,14 +54,15 @@ jobs:
           SETTINGS="$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
 
           if [ -z "$SETTINGS" ]; then
-            echo "Проект Gradle не найден"
-            find source -maxdepth 5 -type f | head -200
+            echo "ОШИБКА: Проект Gradle не найден"
+            find source -maxdepth 6 -type f | head -200
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$SETTINGS")"
+
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Каталог проекта: $PROJECT_DIR"
+          echo "Найден Android-проект: $PROJECT_DIR"
 
       - name: Проверить файлы проекта
         shell: bash
