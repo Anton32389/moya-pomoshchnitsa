@@ -61,6 +61,7 @@ jobs:
           SETTINGS="$(find source -type f \
             \( -name settings.gradle -o -name settings.gradle.kts \) \
             -not -path '*/.gradle/*' \
+            -not -path '*/build/*' \
             -print -quit)"
 
           if [ -z "$SETTINGS" ]; then
@@ -70,42 +71,40 @@ jobs:
           fi
 
           PROJECT_DIR="$(dirname "$SETTINGS")"
-
           echo "Проект: $PROJECT_DIR"
 
           MODULE=""
 
-          if [ -f "$PROJECT_DIR/build.gradle" ] || \
-             [ -f "$PROJECT_DIR/build.gradle.kts" ]; then
-            if grep -Eq 'com.android.application' \
-              "$PROJECT_DIR"/build.gradle* 2>/dev/null; then
-              MODULE="."
+          while IFS= read -r BUILD_FILE; do
+            MODULE_DIR="$(dirname "$BUILD_FILE")"
+
+            if [ ! -f "$MODULE_DIR/src/main/AndroidManifest.xml" ]; then
+              continue
             fi
-          fi
 
-          if [ -z "$MODULE" ]; then
-            while IFS= read -r BUILD_FILE; do
-              if grep -Eq 'com.android.application' "$BUILD_FILE"; then
-                MODULE_DIR="$(dirname "$BUILD_FILE")"
-                RELATIVE="${MODULE_DIR#"$PROJECT_DIR"/}"
+            if grep -Eq 'com\.android\.application|android\.application' "$BUILD_FILE"; then
+              MODULE_DIR="$(realpath "$MODULE_DIR")"
+              ROOT_DIR="$(realpath "$PROJECT_DIR")"
 
-                if [ "$MODULE_DIR" = "$PROJECT_DIR" ]; then
-                  MODULE="."
-                else
-                  MODULE="$RELATIVE"
-                fi
-
-                break
+              if [ "$MODULE_DIR" = "$ROOT_DIR" ]; then
+                MODULE="."
+              else
+                MODULE="${MODULE_DIR#"$ROOT_DIR"/}"
               fi
-            done < <(find "$PROJECT_DIR" -type f \
-              \( -name build.gradle -o -name build.gradle.kts \) \
-              -not -path '*/build/*' \
-              -not -path '*/.gradle/*' | sort)
-          fi
+
+              break
+            fi
+          done < <(find "$PROJECT_DIR" -type f \
+            \( -name build.gradle -o -name build.gradle.kts \) \
+            -not -path '*/build/*' \
+            -not -path '*/.gradle/*' | sort)
 
           if [ -z "$MODULE" ]; then
             echo "::error::Android application module не найден"
+            echo "Найденные Gradle-файлы:"
             find "$PROJECT_DIR" -name 'build.gradle*' -type f
+            echo "Найденные манифесты:"
+            find "$PROJECT_DIR" -name AndroidManifest.xml -type f
             exit 1
           fi
 
@@ -220,7 +219,6 @@ jobs:
 
           echo "Найден APK: $APK"
           echo "path=$APK" >> "$GITHUB_OUTPUT"
-
           ls -lh "$APK"
 
       - name: Загрузить APK
