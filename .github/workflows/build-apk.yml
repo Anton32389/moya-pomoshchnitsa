@@ -16,29 +16,34 @@ jobs:
       - name: Проверить репозиторий
         uses: actions/checkout@v4
 
-      - name: Извлечь архив проекта
+      - name: Найти и распаковать архив проекта
         shell: bash
         run: |
-          echo "Ищем архив проекта..."
+          set -Eeuo pipefail
 
-          ARCHIVE="$(find . -type f -name 'my_assistant_android_build_package*.zip' -not -path './.git/*' -print -quit)"
+          echo "Ищем архив Android-проекта..."
+
+          ARCHIVE="$(find . -type f \
+            -iname 'my_assistant_android_build_package*.zip' \
+            -not -path './.git/*' \
+            -print -quit)"
 
           if [ -z "$ARCHIVE" ]; then
-            echo "Ищем ZIP с другим названием..."
-            ARCHIVE="$(find . -type f -iname '*.zip' -not -path './.git/*' -print -quit)"
+            ARCHIVE="$(find . -type f -iname '*.zip' \
+              -not -path './.git/*' \
+              -print -quit)"
           fi
 
           if [ -z "$ARCHIVE" ]; then
-            echo "ОШИБКА: ZIP-архив не найден"
-            echo "Файлы репозитория:"
-            find . -maxdepth 4 -type f | head -200
+            echo "::error::ZIP-архив проекта не найден"
+            find . -maxdepth 5 -type f | head -200
             exit 1
           fi
 
           echo "Найден архив: $ARCHIVE"
 
           if ! unzip -tq "$ARCHIVE"; then
-            echo "ОШИБКА: ZIP-архив повреждён"
+            echo "::error::Архив повреждён"
             exit 1
           fi
 
@@ -47,38 +52,103 @@ jobs:
 
           echo "Архив успешно распакован"
 
-      - name: Найти Android-проект
+      - name: Найти Android-проект и модуль
         id: project
         shell: bash
         run: |
-          SETTINGS="$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          set -Eeuo pipefail
+
+          SETTINGS="$(find source -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -not -path '*/.gradle/*' \
+            -print -quit)"
 
           if [ -z "$SETTINGS" ]; then
-            echo "ОШИБКА: Проект Gradle не найден"
-            find source -maxdepth 6 -type f | head -200
+            echo "::error::settings.gradle не найден"
+            find source -maxdepth 7 -type f | head -300
             exit 1
           fi
 
           PROJECT_DIR="$(dirname "$SETTINGS")"
 
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Найден Android-проект: $PROJECT_DIR"
+          echo "Проект: $PROJECT_DIR"
 
-      - name: Проверить файлы проекта
+          MODULE=""
+
+          if [ -f "$PROJECT_DIR/build.gradle" ] || \
+             [ -f "$PROJECT_DIR/build.gradle.kts" ]; then
+            if grep -Eq 'com.android.application' \
+              "$PROJECT_DIR"/build.gradle* 2>/dev/null; then
+              MODULE="."
+            fi
+          fi
+
+          if [ -z "$MODULE" ]; then
+            while IFS= read -r BUILD_FILE; do
+              if grep -Eq 'com.android.application' "$BUILD_FILE"; then
+                MODULE_DIR="$(dirname "$BUILD_FILE")"
+                RELATIVE="${MODULE_DIR#"$PROJECT_DIR"/}"
+
+                if [ "$MODULE_DIR" = "$PROJECT_DIR" ]; then
+                  MODULE="."
+                else
+                  MODULE="$RELATIVE"
+                fi
+
+                break
+              fi
+            done < <(find "$PROJECT_DIR" -type f \
+              \( -name build.gradle -o -name build.gradle.kts \) \
+              -not -path '*/build/*' \
+              -not -path '*/.gradle/*' | sort)
+          fi
+
+          if [ -z "$MODULE" ]; then
+            echo "::error::Android application module не найден"
+            find "$PROJECT_DIR" -name 'build.gradle*' -type f
+            exit 1
+          fi
+
+          if [ "$MODULE" = "." ]; then
+            TASK="assembleDebug"
+          else
+            MODULE_TASK="${MODULE//\//:}"
+            TASK=":${MODULE_TASK}:assembleDebug"
+          fi
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "module=$MODULE" >> "$GITHUB_OUTPUT"
+          echo "task=$TASK" >> "$GITHUB_OUTPUT"
+
+          echo "Найден модуль: $MODULE"
+          echo "Задача сборки: $TASK"
+
+      - name: Диагностика проекта
         shell: bash
         run: |
+          set -Eeuo pipefail
+
           PROJECT_DIR="${{ steps.project.outputs.dir }}"
 
           echo "===== СТРУКТУРА ПРОЕКТА ====="
-          find "$PROJECT_DIR" -maxdepth 4 -type f | sort | head -300
+          find "$PROJECT_DIR" -maxdepth 5 -type f \
+            -not -path '*/build/*' | sort | head -300
 
-          echo "===== ФАЙЛЫ KOTLIN ====="
-          find "$PROJECT_DIR" -type f -name '*.kt' | sort
+          echo "===== KOTLIN ====="
+          find "$PROJECT_DIR" -type f -name '*.kt' \
+            -not -path '*/build/*' | head -200
 
-          echo "===== ФАЙЛЫ ДИЗАЙНА И НАСТРОЕК ====="
-          grep -RniE "тема|настройки|фон|цветовая схема|MaterialTheme" \
+          echo "===== ANDROID CONFIGURATION ====="
+          find "$PROJECT_DIR" -type f \
+            \( -name AndroidManifest.xml -o -name gradle.properties \) \
+            -not -path '*/build/*'
+
+          echo "===== DESIGN AND SETTINGS ====="
+          grep -RniE \
+            "тема|настройки|фон|цветовая схема|MaterialTheme" \
             "$PROJECT_DIR" \
-            --include='*.kt' --include='*.xml' | head -200 || true
+            --include='*.kt' \
+            --include='*.xml' | head -200 || true
 
       - name: Настроить JDK 17
         uses: actions/setup-java@v4
@@ -86,21 +156,77 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Настроить Gradle 8.13
+      - name: Настроить Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
+      - name: Проверить Gradle Wrapper
+        id: gradle
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          PROJECT_DIR="${{ steps.project.outputs.dir }}"
+
+          if [ -f "$PROJECT_DIR/gradlew" ]; then
+            chmod +x "$PROJECT_DIR/gradlew"
+            echo "wrapper=true" >> "$GITHUB_OUTPUT"
+            echo "Используем Gradle Wrapper"
+          else
+            echo "wrapper=false" >> "$GITHUB_OUTPUT"
+            echo "Gradle Wrapper отсутствует. Используем Gradle 8.13"
+          fi
+
       - name: Собрать APK
         shell: bash
         run: |
-          gradle --no-daemon \
-            -p "${{ steps.project.outputs.dir }}" \
-            :app:assembleDebug
+          set -Eeuo pipefail
+
+          PROJECT_DIR="${{ steps.project.outputs.dir }}"
+          TASK="${{ steps.project.outputs.task }}"
+
+          cd "$PROJECT_DIR"
+
+          echo "===== НАЧАЛО СБОРКИ ====="
+          echo "Задача: $TASK"
+
+          if [ "${{ steps.gradle.outputs.wrapper }}" = "true" ]; then
+            ./gradlew --no-daemon "$TASK"
+          else
+            gradle --no-daemon "$TASK"
+          fi
+
+          echo "===== СБОРКА ЗАВЕРШЕНА ====="
+
+      - name: Найти готовый APK
+        id: apk
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          PROJECT_DIR="${{ steps.project.outputs.dir }}"
+
+          APK="$(find "$PROJECT_DIR" -type f \
+            -path '*/build/outputs/apk/*/*.apk' \
+            -not -name '*-androidTest.apk' \
+            -print -quit)"
+
+          if [ -z "$APK" ]; then
+            echo "::error::APK после сборки не найден"
+            find "$PROJECT_DIR" -type f -name '*.apk'
+            exit 1
+          fi
+
+          echo "Найден APK: $APK"
+          echo "path=$APK" >> "$GITHUB_OUTPUT"
+
+          ls -lh "$APK"
 
       - name: Загрузить APK
         uses: actions/upload-artifact@v4
         with:
           name: assistant-android-debug-apk
-          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
+          retention-days: 14
